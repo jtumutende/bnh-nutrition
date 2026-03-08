@@ -7,6 +7,9 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
     <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- SUPABASE INTEGRATION -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    
     <script>
         tailwind.config = {
             theme: {
@@ -1055,7 +1058,7 @@
                                     </div>
                                     <div class="flex justify-between items-center mt-2">
                                         <span class="text-gray-400">Current Weight</span>
-                                        <span class="font-semibold text-primary">72.5 kg</span>
+                                        <span class="font-semibold text-primary" id="dashboardWeight">72.5 kg</span>
                                     </div>
                                     <div class="flex justify-between items-center mt-2">
                                         <span class="text-gray-400">Lost</span>
@@ -1612,21 +1615,157 @@
         // Initialize Lucide icons
         lucide.createIcons();
 
+        // --- SUPABASE CONFIGURATION ---
+        // 👇 REPLACE THESE WITH YOUR ACTUAL KEYS FROM YOUR SUPABASE DASHBOARD
+        const SUPABASE_URL = 'https://uztgosgpjwgabefixfzp.supabase.co'; 
+        const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV6dGdvc2dwandnYWJlZml4ZnpwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzI5NzM1MzUsImV4cCI6MjA4ODU0OTUzNX0.cHWvMO4l0N5v_pIy_ktESpiJUEev_wNAK4UzNju2DEI';
+
+        const { createClient } = supabase;
+        const supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
         // App State
         let appState = {
             currentUser: null,
             isAdmin: false,
-            authMode: 'signup',
-            currentLogo: null
+            authMode: 'signup'
         };
 
-        // Sample users database
-        let users = JSON.parse(localStorage.getItem('bnh_users')) || [
-            { id: 1, name: 'Admin', email: 'admin@bnh.com', password: 'admin123', phone: '+256 700 000 000', isAdmin: true },
-            { id: 2, name: 'Test User', email: 'user@test.com', password: 'user123', phone: '+256 700 111 111', isAdmin: false }
-        ];
+        // --- AUTHENTICATION FUNCTIONS ---
 
-        // Navigation
+        // Check session on load
+        document.addEventListener('DOMContentLoaded', async () => {
+            const { data: { session } } = await supabaseClient.auth.getSession();
+            if (session) {
+                await fetchUserProfile(session.user);
+            }
+            lucide.createIcons();
+        });
+
+        // Listen for auth changes (login/logout)
+        supabaseClient.auth.onAuthStateChange(async (event, session) => {
+            if (event === 'SIGNED_IN' && session) {
+                await fetchUserProfile(session.user);
+            } else if (event === 'SIGNED_OUT') {
+                appState.currentUser = null;
+                updateUI();
+                navigateTo('home');
+            }
+        });
+
+        // Fetch user profile data from 'profiles' table
+        async function fetchUserProfile(user) {
+            const { data, error } = await supabaseClient
+                .from('profiles')
+                .select('*')
+                .eq('id', user.id)
+                .single();
+
+            if (data) {
+                appState.currentUser = { ...user, ...data };
+                // Check if admin (you can set this manually in Supabase database later)
+                appState.isAdmin = data.role === 'admin'; 
+                updateUI();
+            }
+        }
+
+        // Handle Auth (Login / Signup)
+        async function handleAuth(e) {
+            e.preventDefault();
+            const email = document.getElementById('authEmail').value;
+            const password = document.getElementById('authPassword').value;
+
+            if (appState.authMode === 'login') {
+                const { data, error } = await supabaseClient.auth.signInWithPassword({
+                    email, password
+                });
+                if (error) {
+                    showNotification(error.message, 'error');
+                } else {
+                    closeAuthModal();
+                    showNotification('Welcome back!', 'success');
+                    navigateTo('dashboard');
+                }
+            } else {
+                const name = document.getElementById('authName').value;
+                const phone = document.getElementById('authPhone').value;
+
+                const { data, error } = await supabaseClient.auth.signUp({
+                    email,
+                    password,
+                    options: {
+                        data: {
+                            full_name: name,
+                            phone: phone
+                        }
+                    }
+                });
+
+                if (error) {
+                    showNotification(error.message, 'error');
+                } else {
+                    closeAuthModal();
+                    showNotification('Account created! Please check your email to verify.', 'success');
+                }
+            }
+        }
+
+        async function logout() {
+            await supabaseClient.auth.signOut();
+            appState.currentUser = null;
+            updateUI();
+            navigateTo('home');
+            showNotification('Logged out successfully', 'success');
+        }
+
+        // --- DATABASE FUNCTIONS ---
+
+        // Log Progress to Supabase
+        async function logProgress(e) {
+            e.preventDefault();
+            if (!appState.currentUser) return showNotification('Please login first', 'error');
+
+            const weight = parseFloat(document.getElementById('logWeight').value);
+            const calories = parseInt(document.getElementById('logCalories').value);
+            const notes = document.getElementById('logNotes').value;
+
+            const { data, error } = await supabaseClient
+                .from('progress')
+                .insert([
+                    { user_id: appState.currentUser.id, weight, calories, notes }
+                ]);
+
+            if (!error) {
+                showNotification('Progress saved to cloud!', 'success');
+                loadProgressData(); // Refresh data
+                document.getElementById('logWeight').value = '';
+                document.getElementById('logCalories').value = '';
+                document.getElementById('logNotes').value = '';
+            } else {
+                showNotification('Error saving progress: ' + error.message, 'error');
+            }
+        }
+
+        // Load Progress Data from Supabase
+        async function loadProgressData() {
+            if (!appState.currentUser) return;
+
+            const { data, error } = await supabaseClient
+                .from('progress')
+                .select('*')
+                .eq('user_id', appState.currentUser.id)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .single();
+
+            if (data) {
+                document.getElementById('currentWeight').textContent = data.weight + ' kg';
+                document.getElementById('dashboardWeight').textContent = data.weight + ' kg';
+                document.getElementById('caloriesToday').textContent = data.calories ? data.calories.toLocaleString() : '0';
+            }
+        }
+
+        // --- UI & HELPER FUNCTIONS ---
+
         function navigateTo(page) {
             const sections = ['homeSection', 'userDashboard', 'adminDashboard'];
             sections.forEach(s => document.getElementById(s).classList.add('hidden'));
@@ -1635,29 +1774,37 @@
                 document.getElementById('homeSection').classList.remove('hidden');
             } else if (page === 'dashboard') {
                 if (appState.currentUser) {
-                    if (appState.currentUser.isAdmin) {
+                    if (appState.isAdmin) {
                         document.getElementById('adminDashboard').classList.remove('hidden');
-                        lucide.createIcons();
                     } else {
                         document.getElementById('userDashboard').classList.remove('hidden');
-                        document.getElementById('dashboardUserName').textContent = appState.currentUser.name;
-                        lucide.createIcons();
+                        document.getElementById('dashboardUserName').textContent = appState.currentUser.name || appState.currentUser.email;
+                        loadProgressData(); // Load real data
                     }
                 } else {
                     showAuthModal('login');
                 }
             }
-            
             window.scrollTo({ top: 0, behavior: 'smooth' });
+            lucide.createIcons();
         }
 
-        // Mobile Menu
-        function toggleMobileMenu() {
-            const menu = document.getElementById('mobileMenu');
-            menu.classList.toggle('hidden');
+        function updateUI() {
+            const authButtons = document.getElementById('authButtons');
+            const userMenu = document.getElementById('userMenu');
+            
+            if (appState.currentUser) {
+                authButtons.classList.add('hidden');
+                userMenu.classList.remove('hidden');
+                userMenu.classList.add('flex');
+                document.getElementById('userName').textContent = appState.currentUser.name || appState.currentUser.email || 'User';
+            } else {
+                authButtons.classList.remove('hidden');
+                userMenu.classList.add('hidden');
+                userMenu.classList.remove('flex');
+            }
         }
 
-        // Auth Functions
         function showAuthModal(mode) {
             appState.authMode = mode;
             document.getElementById('authModal').classList.remove('hidden');
@@ -1690,94 +1837,31 @@
             input.type = input.type === 'password' ? 'text' : 'password';
         }
 
-        function handleAuth(e) {
-            e.preventDefault();
-            const email = document.getElementById('authEmail').value;
-            const password = document.getElementById('authPassword').value;
-            
-            if (appState.authMode === 'login') {
-                const user = users.find(u => u.email === email && u.password === password);
-                if (user) {
-                    appState.currentUser = user;
-                    localStorage.setItem('bnh_currentUser', JSON.stringify(user));
-                    closeAuthModal();
-                    updateUI();
-                    navigateTo('dashboard');
-                    showNotification('Welcome back, ' + user.name + '!', 'success');
-                } else {
-                    showNotification('Invalid email or password', 'error');
-                }
-            } else {
-                const name = document.getElementById('authName').value;
-                const phone = document.getElementById('authPhone').value;
-                
-                if (users.find(u => u.email === email)) {
-                    showNotification('Email already exists', 'error');
-                    return;
-                }
-                
-                const newUser = {
-                    id: users.length + 1,
-                    name, email, password, phone,
-                    isAdmin: false
-                };
-                
-                users.push(newUser);
-                localStorage.setItem('bnh_users', JSON.stringify(users));
-                appState.currentUser = newUser;
-                localStorage.setItem('bnh_currentUser', JSON.stringify(newUser));
-                closeAuthModal();
-                updateUI();
-                navigateTo('dashboard');
-                showNotification('Account created successfully!', 'success');
-            }
+        function showNotification(message, type) {
+            const notification = document.createElement('div');
+            notification.className = `fixed bottom-4 right-4 px-6 py-3 rounded-lg text-white font-medium z-50 animate-slideIn ${type === 'success' ? 'bg-green-600' : 'bg-red-600'}`;
+            notification.textContent = message;
+            document.body.appendChild(notification);
+            setTimeout(() => { notification.remove(); }, 3000);
         }
 
-        function logout() {
-            appState.currentUser = null;
-            localStorage.removeItem('bnh_currentUser');
-            updateUI();
-            navigateTo('home');
-            showNotification('Logged out successfully', 'success');
-        }
-
-        function updateUI() {
-            const authButtons = document.getElementById('authButtons');
-            const userMenu = document.getElementById('userMenu');
-            
-            if (appState.currentUser) {
-                authButtons.classList.add('hidden');
-                userMenu.classList.remove('hidden');
-                userMenu.classList.add('flex');
-                document.getElementById('userName').textContent = appState.currentUser.name;
-            } else {
-                authButtons.classList.remove('hidden');
-                userMenu.classList.add('hidden');
-                userMenu.classList.remove('flex');
-            }
-        }
-
-        // Dashboard Tabs
+        // --- DASHBOARD TAB LOGIC ---
         function switchDashboardTab(tab) {
             document.querySelectorAll('.dash-tab').forEach(t => t.classList.remove('bg-primary', 'text-white'));
             document.querySelector(`.dash-tab[data-tab="${tab}"]`).classList.add('bg-primary', 'text-white');
-            
             document.querySelectorAll('.dash-content').forEach(c => c.classList.add('hidden'));
             document.getElementById(`tab-${tab}`).classList.remove('hidden');
             lucide.createIcons();
         }
 
-        // Admin Tabs
         function switchAdminTab(tab) {
             document.querySelectorAll('.admin-tab').forEach(t => t.classList.remove('bg-primary', 'text-white'));
             document.querySelector(`.admin-tab[data-tab="${tab}"]`).classList.add('bg-primary', 'text-white');
-            
             document.querySelectorAll('.admin-content').forEach(c => c.classList.add('hidden'));
             document.getElementById(`admin-tab-${tab}`).classList.remove('hidden');
             lucide.createIcons();
         }
 
-        // BMI Calculator
         function calculateBMI(e) {
             e.preventDefault();
             const height = parseFloat(document.getElementById('bmiHeight').value) / 100;
@@ -1788,58 +1872,29 @@
             document.getElementById('bmiResult').classList.remove('hidden');
             
             let category, color;
-            if (bmi < 18.5) {
-                category = 'Underweight';
-                color = 'text-blue-400';
-            } else if (bmi < 25) {
-                category = 'Normal Weight';
-                color = 'text-green-400';
-            } else if (bmi < 30) {
-                category = 'Overweight';
-                color = 'text-yellow-400';
-            } else {
-                category = 'Obese';
-                color = 'text-red-400';
-            }
+            if (bmi < 18.5) { category = 'Underweight'; color = 'text-blue-400'; }
+            else if (bmi < 25) { category = 'Normal Weight'; color = 'text-green-400'; }
+            else if (bmi < 30) { category = 'Overweight'; color = 'text-yellow-400'; }
+            else { category = 'Obese'; color = 'text-red-400'; }
             
             document.getElementById('bmiCategory').textContent = category;
             document.getElementById('bmiCategory').className = `text-lg font-semibold ${color}`;
         }
 
-        // Meal View
         function setMealView(view) {
             document.querySelectorAll('.meal-view-btn').forEach(b => b.classList.remove('bg-primary', 'text-white'));
             document.querySelector(`.meal-view-btn[data-view="${view}"]`).classList.add('bg-primary', 'text-white');
-            
             document.querySelectorAll('.meal-content').forEach(c => c.classList.add('hidden'));
             document.getElementById(`meal-${view}`).classList.remove('hidden');
         }
 
-        // Progress Logging
-        function logProgress(e) {
-            e.preventDefault();
-            const weight = document.getElementById('logWeight').value;
-            const calories = document.getElementById('logCalories').value;
-            const notes = document.getElementById('logNotes').value;
-            
-            document.getElementById('currentWeight').textContent = weight + ' kg';
-            document.getElementById('caloriesToday').textContent = parseInt(calories).toLocaleString();
-            
-            showNotification('Progress logged successfully!', 'success');
-            document.getElementById('logWeight').value = '';
-            document.getElementById('logCalories').value = '';
-            document.getElementById('logNotes').value = '';
-        }
-
-        // Chat Functions
+        // Simple Chat Logic
         function sendMessage() {
             const input = document.getElementById('chatInput');
             const message = input.value.trim();
             if (!message) return;
-            
             addChatMessage(message, 'user');
             input.value = '';
-            
             setTimeout(() => {
                 const response = generateChatResponse(message);
                 addChatMessage(response, 'bot');
@@ -1855,150 +1910,71 @@
             const container = document.getElementById('chatMessages');
             const div = document.createElement('div');
             div.className = sender === 'user' ? 'flex gap-3 justify-end' : 'flex gap-3';
-            
-            if (sender === 'user') {
-                div.innerHTML = `
-                    <div class="bg-primary/20 rounded-2xl rounded-tr-none p-4 max-w-[80%]">
-                        <p class="text-sm">${message}</p>
-                    </div>
-                    <div class="w-8 h-8 bg-primary rounded-full flex items-center justify-center shrink-0">
-                        <span class="text-sm font-bold">${appState.currentUser?.name?.charAt(0) || 'U'}</span>
-                    </div>
-                `;
-            } else {
-                div.innerHTML = `
-                    <div class="w-8 h-8 bg-primary/20 rounded-full flex items-center justify-center shrink-0">
-                        <i data-lucide="bot" class="w-4 h-4 text-primary"></i>
-                    </div>
-                    <div class="bg-white/5 rounded-2xl rounded-tl-none p-4 max-w-[80%]">
-                        <p class="text-sm">${message}</p>
-                    </div>
-                `;
-            }
-            
+            div.innerHTML = sender === 'user' ? `
+                <div class="bg-primary/20 rounded-2xl rounded-tr-none p-4 max-w-[80%]"><p class="text-sm">${message}</p></div>
+                <div class="w-8 h-8 bg-primary rounded-full flex items-center justify-center shrink-0"><span class="text-sm font-bold">${appState.currentUser?.name?.charAt(0) || 'U'}</span></div>
+            ` : `
+                <div class="w-8 h-8 bg-primary/20 rounded-full flex items-center justify-center shrink-0"><i data-lucide="bot" class="w-4 h-4 text-primary"></i></div>
+                <div class="bg-white/5 rounded-2xl rounded-tl-none p-4 max-w-[80%]"><p class="text-sm">${message}</p></div>
+            `;
             container.appendChild(div);
             container.scrollTop = container.scrollHeight;
             lucide.createIcons();
         }
 
-        function generateChatResponse(message) {
-            const lower = message.toLowerCase();
-            
-            if (lower.includes('breakfast')) {
-                return "Here are some healthy breakfast ideas:\n\n🥣 Oatmeal with berries and nuts (350 cal)\n🍳 Scrambled eggs with avocado toast (400 cal)\n🥛 Greek yogurt parfait with granola (300 cal)\n\nWould you like detailed recipes for any of these?";
-            } else if (lower.includes('weight') && lower.includes('loss')) {
-                return "For healthy weight loss, I recommend:\n\n1. **Calorie deficit** - Aim for 500 cal less than your TDEE\n2. **High protein** - Helps preserve muscle mass\n3. **Strength training** - Boosts metabolism\n4. **Adequate sleep** - 7-9 hours per night\n\nWould you like me to create a personalized plan?";
-            } else if (lower.includes('protein')) {
-                return "Great protein sources include:\n\n🍗 Chicken breast - 31g per 100g\n🐟 Salmon - 25g per 100g\n🥚 Eggs - 6g each\n🥜 Almonds - 21g per 100g\n🫘 Lentils - 9g per 100g\n\nFor plant-based options, try quinoa, tofu, and chickpeas!";
-            } else if (lower.includes('water') || lower.includes('hydration')) {
-                return "Hydration guidelines:\n\n💧 Aim for 8 glasses (2L) daily\n💧 More if you're active or in hot weather\n💧 Listen to your body - thirst is a good indicator\n\nPro tip: Start your day with a glass of water to kickstart your metabolism!";
-            } else if (lower.includes('meal plan')) {
-                return "I'd be happy to create a meal plan for you! For a personalized plan, I'll need to connect you with our nutrition expert.\n\nYou can reach them on WhatsApp: +256 700 123 456\n\nOr I can show you our standard plans in the Diet Plans section!";
-            } else if (lower.includes('snack')) {
-                return "Healthy snack ideas:\n\n🥜 Mixed nuts (small handful)\n🍎 Apple with peanut butter\n🥕 Carrots with hummus\n🧀 Greek yogurt with berries\n🍿 Air-popped popcorn\n\nKeep snacks between 150-200 calories!";
-            } else {
-                return "That's a great question! For personalized advice, I recommend connecting with our nutrition experts on WhatsApp. They can provide detailed guidance tailored to your needs.\n\n📱 WhatsApp: +256 700 123 456\n\nIs there anything else I can help you with?";
-            }
+        function generateChatResponse(msg) {
+            const lower = msg.toLowerCase();
+            if (lower.includes('breakfast')) return "🥣 Oatmeal with berries (350 cal) or 🍳 Scrambled eggs on toast (400 cal).";
+            if (lower.includes('weight')) return "For weight loss, aim for a 500 calorie deficit daily and strength training.";
+            return "For personalized advice, please contact us on WhatsApp: +256 700 123 456";
         }
 
-        // Payment Functions
+        // Payment Modal
         function showPaymentModal() {
             document.getElementById('paymentModal').classList.remove('hidden');
             document.getElementById('paymentModal').classList.add('flex');
         }
-
         function closePaymentModal() {
             document.getElementById('paymentModal').classList.add('hidden');
             document.getElementById('paymentModal').classList.remove('flex');
         }
-
         function processPayment(method) {
-            const methods = {
-                mtn: 'MTN Mobile Money',
-                airtel: 'Airtel Money',
-                visa: 'Visa Card'
-            };
-            
-            showNotification(`Initiating ${methods[method]} payment...`, 'success');
+            showNotification(`Connecting to ${method}... (Backend integration required)`, 'success');
             closePaymentModal();
-            
-            setTimeout(() => {
-                showNotification('Payment successful! Welcome to Premium!', 'success');
-            }, 2000);
         }
 
-        // Logo Functions
-        function openLogoModal() {
-            document.getElementById('logoModal').classList.remove('hidden');
-            document.getElementById('logoModal').classList.add('flex');
+        // Utils
+        function selectDietPlan(plan) {
+            showNotification(`${plan} plan selected!`, 'success');
+            switchDashboardTab('meals');
         }
-
-        function closeLogoModal() {
-            document.getElementById('logoModal').classList.add('hidden');
-            document.getElementById('logoModal').classList.remove('flex');
-        }
-
-        function handleLogoUpload(event) {
+        function toggleMobileMenu() { document.getElementById('mobileMenu').classList.toggle('hidden'); }
+        function openLogoModal() { document.getElementById('logoModal').classList.remove('hidden'); document.getElementById('logoModal').classList.add('flex'); }
+        function closeLogoModal() { document.getElementById('logoModal').classList.add('hidden'); document.getElementById('logoModal').classList.remove('flex'); }
+        function handleContact(e) { e.preventDefault(); showNotification('Message sent!', 'success'); e.target.reset(); }
+        function handleLogoUpload(event) { 
             const file = event.target.files[0];
             if (file) {
                 const reader = new FileReader();
                 reader.onload = function(e) {
-                    appState.currentLogo = e.target.result;
                     document.getElementById('previewImg').src = e.target.result;
                     document.getElementById('logoPreview').classList.remove('hidden');
                 };
                 reader.readAsDataURL(file);
             }
         }
-
-        function saveLogo() {
-            if (appState.currentLogo) {
-                document.getElementById('siteLogo').innerHTML = `<img src="${appState.currentLogo}" class="h-12 object-contain" alt="Logo">`;
-                closeLogoModal();
-                showNotification('Logo updated successfully!', 'success');
-            }
+        function saveLogo() { 
+            showNotification('Logo feature requires storage backend', 'error'); 
+            closeLogoModal();
         }
+        function showCustomPlanModal() { showNotification('Custom plan requests coming soon!', 'success'); }
+        function showAddMealModal() { showNotification('Add meal plan feature coming soon!', 'success'); }
 
-        // Contact Form
-        function handleContact(e) {
-            e.preventDefault();
-            showNotification('Message sent successfully! We\'ll get back to you soon.', 'success');
-            e.target.reset();
-        }
+        // Initialize UI
+        document.querySelector('.dash-tab[data-tab="overview"]').classList.add('bg-primary', 'text-white');
+        document.querySelector('.admin-tab[data-tab="users"]').classList.add('bg-primary', 'text-white');
+        document.querySelector('.meal-view-btn[data-view="daily"]').classList.add('bg-primary', 'text-white');
 
-        // Diet Plan Selection
-        function selectDietPlan(plan) {
-            showNotification(`${plan.replace('-', ' ')} plan selected! Check your meal schedule.`, 'success');
-            switchDashboardTab('meals');
-        }
-
-        // Notification System
-        function showNotification(message, type) {
-            const notification = document.createElement('div');
-            notification.className = `fixed bottom-4 right-4 px-6 py-3 rounded-lg text-white font-medium z-50 animate-slideIn ${type === 'success' ? 'bg-green-600' : 'bg-red-600'}`;
-            notification.textContent = message;
-            document.body.appendChild(notification);
-            
-            setTimeout(() => {
-                notification.remove();
-            }, 3000);
-        }
-
-        // Initialize
-        document.addEventListener('DOMContentLoaded', function() {
-            const savedUser = localStorage.getItem('bnh_currentUser');
-            if (savedUser) {
-                appState.currentUser = JSON.parse(savedUser);
-                updateUI();
-            }
-            
-            // Initialize first tabs as active
-            document.querySelector('.dash-tab[data-tab="overview"]').classList.add('bg-primary', 'text-white');
-            document.querySelector('.admin-tab[data-tab="users"]').classList.add('bg-primary', 'text-white');
-            document.querySelector('.meal-view-btn[data-view="daily"]').classList.add('bg-primary', 'text-white');
-            
-            lucide.createIcons();
-        });
     </script>
 </body>
 </html>
